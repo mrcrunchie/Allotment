@@ -489,6 +489,25 @@ function blockHtml(p, sp, top, h, thin) {
   const title = `${p.crop}${p.variety ? " · " + p.variety : ""} — ${p.planned ? "planned " : ""}${fmtShort(p.planted)} to ${p.cleared ? fmtShort(p.cleared) : p.expected ? "~" + fmtShort(p.expected) : "now"}`;
   return `<div class="${cls}" data-blk="${p.id}" title="${esc(title)}" style="left:calc(${sp.s} * var(--mw) + 1px);width:calc(${sp.e - sp.s} * var(--mw) - 2px);top:${top}px;height:${h}px;${bg}">${thin ? "" : esc(p.crop)}</div>`;
 }
+// Cold frame row: what's in it, plus everything still to be sown there (bed plans raised in the cold frame, and planned sowings)
+function coldRow(here, y, label) {
+  const Y0 = `${y}-01-01`, Y1 = `${y}-12-31`;
+  const due = (id, attr, crop, sown, out, c) => {
+    if (sown > Y1 || out < Y0) return null;
+    let s = mpos(sown, y), e = out > Y1 ? 12 : mpos(out, y);
+    if (e - s < 0.25) { e = Math.min(12, s + 0.25); s = Math.min(s, e - 0.25); }
+    return { s, e, html: (top, h) => `<div class="blk plan" ${attr}="${id}" title="${esc(crop)} — sow ~${esc(fmtShort(sown))}, out ~${esc(fmtShort(out))}" style="left:calc(${s} * var(--mw) + 1px);width:calc(${e - s} * var(--mw) - 2px);top:${top}px;height:${h}px;background:${c}25;border-color:${c};color:var(--ink)">${esc(crop)}</div>` };
+  };
+  const items = [
+    ...here.filter(x => x.sp.occ).map(x => ({ s: x.sp.s, e: x.sp.e, html: (top, h) => blockHtml(x.p, x.sp, top, h) })),
+    ...live().filter(p => p.planned && raised(p) && p.raisedAt === "cold" && !p.sownDone && p.sown && p.planted).map(p => due(p.id, "data-blk", p.crop, p.sown, p.planted, colOf(p))),
+    ...liveOf("sowings").filter(s => s.planned && s.where === "cold" && s.sown).map(s => due(s.id, "data-sowblk", s.crop, s.sown, s.out && s.out > s.sown ? s.out : addDays(s.sown, 42), COL.leaf.hex))
+  ].filter(Boolean).sort((u, v) => u.s - v.s);
+  const ends = [];
+  items.forEach(x => { let l = ends.findIndex(e => e <= x.s + 0.001); if (l < 0) { l = ends.length; ends.push(0); } ends[l] = x.e; x.lane = l; });
+  const n = Math.max(1, ends.length), h = n > 1 ? 20 : 22;
+  return `<div class="crow bedrow" data-bed="cold" style="height:${8 + n * (h + 2) - 2}px"><div class="clab">${esc(label)}</div><div class="ctrk" data-area="cold" data-zone="0">${items.map(x => x.html(4 + x.lane * (h + 2), h)).join("")}</div></div>`;
+}
 function renderCalendar() {
   const page = document.getElementById("page-calendar");
   const oldScroll = page.querySelector(".cal")?.scrollLeft;
@@ -496,7 +515,7 @@ function renderCalendar() {
   const items = live().filter(p => p.planted);
   const months = `<div class="crow months"><div class="clab"></div><div class="ctrk">${MONTHS.map((m, i) => `<span class="${thisYear && +t.slice(5, 7) === i + 1 ? "now" : ""}">${m}</span>`).join("")}</div></div>`;
   // Home row: what's being raised on the windowsill, from sowing to going out
-  const homeItems = liveOf("sowings").filter(s => s.sown).map(s => {
+  const homeItems = liveOf("sowings").filter(s => s.sown && !(s.planned && s.where === "cold")).map(s => {
     const outs = live().filter(p => p.fromSowing === s.id).map(p => p.planted).sort();
     const linked = live().find(p => p.id === s.plan) || live().find(p => p.fromSowing === s.id);
     const end = s.planned ? (s.out && s.out > s.sown ? s.out : addDays(s.sown, 42))
@@ -515,11 +534,12 @@ function renderCalendar() {
   const hl = Math.max(1, hEnds.length), hh = hl > 1 ? 20 : 22;
   let rows = `<div class="crow homerow" style="height:${8 + hl * (hh + 2) - 2}px"><div class="clab">Home</div><div class="ctrk" data-home="1">${homeItems.map(x =>
     `<div class="blk${x.s.planned ? " plan" : ""}" ${x.bedPlan ? `data-blk="${x.bedPlan.id}"` : `data-sowblk="${x.s.id}"`} title="${esc(x.s.crop)} — ${x.s.planned ? "sow ~" : "sown "}${esc(fmtShort(x.s.sown))}" style="left:calc(${x.a} * var(--mw) + 1px);width:calc(${x.b - x.a} * var(--mw) - 2px);top:${4 + x.lane * (hh + 2)}px;height:${hh}px;${x.s.planned
-      ? `background:${x.c}25;border-color:${x.c}` : `background:${x.open ? `linear-gradient(90deg,${x.c}80 60%,${x.c}30)` : x.c + "80"}`};color:var(--ink)">${esc(x.s.crop)}${x.s.planned && x.s.where === "cold" ? " (CF)" : ""}</div>`).join("")}</div></div>`;
+      ? `background:${x.c}25;border-color:${x.c}` : `background:${x.open ? `linear-gradient(90deg,${x.c}80 60%,${x.c}30)` : x.c + "80"}`};color:var(--ink)">${esc(x.s.crop)}</div>`).join("")}</div></div>`;
   for (const a of BEDS) {
     const n = ZONE_NAMES[a.layout].length, open = calOpen.has(a.id);
     const here = items.filter(p => p.area === a.id).map(p => ({ p, sp: spanOf(p, y) })).filter(x => x.sp);
     const label = a.layout === "single" ? "CF" : "Bed " + a.no;
+    if (a.id === "cold") { rows += coldRow(here, y, label); continue; }
     if (!open) {
       // collapsed: one thin lane per zone
       const lh = 22 / n;
@@ -547,7 +567,7 @@ function renderCalendar() {
     <div class="cal-key"><span><i style="background:#7fb069"></i>In the ground</span><span><i style="background:#7fb06938;border:1.5px dashed #7fb069"></i>Planned</span>
       <span><i style="background:#7fb06980;height:7px;vertical-align:1px"></i>Sown, not out yet</span>
       <span><i style="background:linear-gradient(90deg,#7fb069 60%,#7fb06955)"></i>No clear date yet</span></div>
-    <p class="hint">Tap a bed to open its zones. Tap a gap to plan something there, or a block to edit it. Home shows what's being raised indoors.</p>`;
+    <p class="hint">Tap a bed to open its zones. Tap a gap to plan something there, or a block to edit it. Home shows what's being raised indoors, CF what's in or due in the cold frame.</p>`;
   sizeCal();
   const cal = page.querySelector(".cal");
   if (oldScroll != null) cal.scrollLeft = oldScroll;
