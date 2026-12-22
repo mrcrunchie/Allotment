@@ -161,6 +161,9 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .mini.rows button + button { border-top: 1px solid var(--zone-line); }
 .mini.quad button:nth-child(2n) { border-left: 1px solid var(--zone-line); }
 .mini.quad button:nth-child(n+3) { border-top: 1px solid var(--zone-line); }
+.multi { display: inline-block; white-space: nowrap; font-size: 12px; font-weight: 600; padding: 0 7px; border-radius: 10px; border: 1px solid currentColor; }
+.fitbox { margin-top: 10px; padding: 9px 12px; border: 1px solid var(--zone-line); border-radius: 10px; font-size: 14px; line-height: 1.45; }
+.fitbox:empty { display: none; }
 .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
 .card { background: var(--surface); border: 1px solid var(--zone-line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; width: 100%; text-align: left; display: block; }
 .card.plan { border-style: dashed; border-width: 1.5px; }
@@ -236,7 +239,7 @@ const ZONE_NAMES = {
 };
 /* short zone names for the calendar rows */
 const ZONE_SHORT = { cols: ["Z1", "Z2", "Z3", "Z4"], cols2: ["Z1", "Z2"], rows: ["Z1", "Z2", "Z3", "Z4"], quad: ["TL", "TR", "BL", "BR"], single: ["All"] };
-const STD = "1.5 × 3 m";
+const STD = "1.2 × 3 m";
 /* Planting colours: [key, name, hex]. Keys are saved with each planting, so rename or recolour freely but keep the keys. */
 const CROP_COLOURS = [
   ["leaf", "Leaf green", "#7fb069"],
@@ -316,6 +319,47 @@ function sowPlanNow(p) {
   Object.assign(p, { sown: t, sownDone: true, updated: now });
   changed(); toast(p.raisedAt === "cold" ? "Added to the cold frame" : "Added to home sowings");
 }
+/* ---------- Spacings: how many fit, how many to sow. Numbers live in spacings.json ---------- */
+const LS_SP = "allotment.spacings";
+let SPACINGS = load(LS_SP, { spares: 0.25, crops: [] });
+const words = t => " " + String(t || "").toLowerCase().replace(/[^a-z0-9']+/g, " ").trim() + " ";
+// longest matching name wins, so "Chinese cabbage" beats "cabbage" and a variety like Autumn King can pick its own entry
+function spacingFor(crop, variety) {
+  const find = t => { let best = null, n = 0; for (const c of SPACINGS.crops) for (const a of c.aliases) if (a.length > n && t.includes(words(a))) { best = c; n = a.length; } return best; };
+  const v = find(words(variety)), c = find(words(crop));
+  if (c && v && c !== v && (words(c.name).includes(" carrots ") && v.kind === "row")) return v;
+  return c || v;
+}
+const BED_CM = a => a.layout === "quad" ? [300, 300] : [120, 300];
+// plants (or clumps) in a whole bed: rows across the width, plants along the length with the end ones near the edge
+function bedFit(c, a) {
+  const [w, l] = BED_CM(a), s = c.spacing, e = s >= 75 ? s / 2 : Math.min(15, s / 2);
+  const rows = c.rows ? Math.max(1, Math.round(c.rows * w / 120)) : Math.max(1, Math.floor(w / (c.rowSpacing || s)));
+  return rows * (Math.floor((l - 2 * e) / s + 1e-9) + 1);
+}
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+function fitHtml(crop, variety, areaId, zones, direct) {
+  const a = AREA[areaId], c = spacingFor(crop, variety); if (!c || !a || a.id === "cold" || !zones.length) return "";
+  const nz = ZONE_NAMES[a.layout].length, part = zones.length / nz;
+  const est = c.source === "estimate" ? " · rough spacing" : "";
+  if (c.kind === "row") {
+    const [w, l] = BED_CM(a);
+    return `<b>${+(Math.floor(l / c.spacing) * w / 100 * part).toFixed(1)} m of row</b><br>Rows ${c.spacing} cm apart, sown direct${est}`;
+  }
+  const n = Math.floor(bedFit(c, a) * part + 1e-9), gap = c.rowSpacing ? `${c.spacing} × ${c.rowSpacing} cm` : `${c.spacing} cm`;
+  if (!n) return `<b>Too big for ${zones.length === 1 ? "one zone" : "this space"}</b><br>1 plant needs about ${plural(Math.ceil(nz / bedFit(c, a)), "zone")} (${gap} apart)${est}`;
+  const each = c.seeds || 1, thin = c.seeds ? `, thin to ${esc(c.keep)}` : "";
+  const per = `<span class="multi">${c.multi ? "● " : ""}${esc(each)} ${each === 1 ? "seed" : "seeds"} in each</span>`;
+  // sets and tubers go straight in; everything else raised first is counted in modules
+  if (c.sets) return `<b>${n} ${c.unit}</b><br>${gap} apart${est}`;
+  if (direct) return `<b>${plural(n, c.multi ? "clump" : "plant")} fit${n === 1 ? "s" : ""}</b> ${c.seeds ? per : ""}<br>${gap} apart, sown direct${thin}${est}`;
+  const m = Math.ceil(n * (1 + SPACINGS.spares) - 1e-9);
+  return `<b>Sow ${plural(m, "module")}</b> ${per}<br>Plant out ${n}, ${gap} apart${thin}${est}`;
+}
+const planFit = p => { const h = fitHtml(p.crop, p.variety, p.area, p.zones, !raised(p)); return h ? `<div class="m fit">${h}</div>` : ""; };
+fetch("spacings.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : null).then(j => {
+  if (!j?.crops) return; SPACINGS = j; localStorage.setItem(LS_SP, JSON.stringify(j)); renderSowings();
+}).catch(() => {});
 const live = () => data.plantings.filter(p => !p.deleted);
 const liveOf = k => (data[k] || []).filter(x => !x.deleted);
 /* In the ground now: not a plan and not cleared */
@@ -648,13 +692,13 @@ function renderSowings() {
     ...live().filter(p => p.planned && raised(p) && !p.sownDone && p.sown).map(p => ({ p, d: p.sown }))].sort((a, b) => a.d.localeCompare(b.d));
   const planOf = x => x.plan && live().find(p => p.id === x.plan && p.planned);
   const name = x => `<div class="t"><span>${esc(x.crop)}${x.variety ? ` <em>· ${esc(x.variety)}</em>` : ""}</span></div>`;
-  const forPlan = x => { const p = planOf(x); return p ? `<div class="m">For ${esc(bedZones(p))} · out ~${esc(fmtShort(p.planted))}</div>` : ""; };
+  const forPlan = x => { const p = planOf(x); return p ? `<div class="m">For ${esc(bedZones(p))} · out ~${esc(fmtShort(p.planted))}</div>${planFit(p)}` : ""; };
   const sowCard = x => `<div class="card" data-sow="${x.id}">${name(x)}<div class="m">Sown ${esc(fmt(x.sown))}${ago(x.sown) ? " · " + esc(ago(x.sown)) : ""}</div>${forPlan(x)}
       ${x.notes ? `<div class="n">${esc(x.notes)}</div>` : ""}<div class="acts"><button class="btn small" data-tp="sow:${x.id}">Transplant</button></div></div>`;
   const coldCard = x => `<div class="card" data-cold="${x.id}">${name(x)}<div class="m">Sown ${esc(fmt(x.planted))}${ago(x.planted) ? " · " + esc(ago(x.planted)) : ""}</div>${forPlan(x)}
       ${x.notes ? `<div class="n">${esc(x.notes)}</div>` : ""}<div class="acts"><button class="btn small" data-tp="cold:${x.id}">Transplant</button></div></div>`;
   const dueCard = ({ s, p }) => p
-    ? `<div class="card plan" data-plan="${p.id}">${name(p)}<div class="m">${p.sown < t ? "Was due" : "Sow"} ${esc(fmtShort(p.sown))} ${p.raisedAt === "cold" ? "in the cold frame" : "at home"} · for ${esc(bedZones(p))}</div>
+    ? `<div class="card plan" data-plan="${p.id}">${name(p)}<div class="m">${p.sown < t ? "Was due" : "Sow"} ${esc(fmtShort(p.sown))} ${p.raisedAt === "cold" ? "in the cold frame" : "at home"} · for ${esc(bedZones(p))}</div>${planFit(p)}
       <div class="acts"><button class="btn small" data-sownow="${p.id}">Sown today</button></div></div>`
     : `<div class="card plan" data-sow="${s.id}">${name(s)}<div class="m">${s.sown < t ? "Was due" : "Sow"} ${esc(fmtShort(s.sown))} ${s.where === "cold" ? "in the cold frame" : "at home"}${s.out ? " · out ~" + esc(fmtShort(s.out)) : ""}</div>
       ${s.notes ? `<div class="n">${esc(s.notes)}</div>` : ""}<div class="acts"><button class="btn small" data-sownows="${s.id}">Sown today</button></div></div>`;
@@ -889,6 +933,7 @@ function renderForm() {
         <label class="chip"><input type="radio" name="mode" value="direct" ${mode === "direct" ? "checked" : ""}><span>Direct sow</span></label>
         <label class="chip"><input type="radio" name="mode" value="home" ${mode === "home" ? "checked" : ""}><span>Raised at home</span></label>
         <label class="chip"><input type="radio" name="mode" value="cold" ${mode === "cold" ? "checked" : ""}><span>Raised in cold frame</span></label></div>`}
+      <div id="fitBox" class="fitbox"></div>
       <label class="f">Colour on the map</label><div class="chips">${CROP_COLOURS.map(([k, n, h]) =>
         `<label class="chip col"><input type="radio" name="colour" value="${k}" ${(p?.colour || "leaf") === k ? "checked" : ""}><span><i style="background:${h}"></i>${esc(n)}</span></label>`).join("")}</div>
       <div id="sownRow" ${mode === "direct" ? "hidden" : ""}><label class="f" for="sown" id="sownLbl">${plan && !p?.sownDone ? "Planned sow date" : "Date sown"} <span style="font-weight:400">${plan ? "" : "(optional)"}</span></label>
@@ -912,6 +957,10 @@ function renderForm() {
     sync(); boxes.forEach(b => b.addEventListener("change", sync));
     all.addEventListener("change", () => boxes.forEach(b => b.checked = all.checked));
   }
+  // live count of what fits in the chosen zones
+  const fit = () => { const z = a.layout === "single" ? [0] : [...sheet.querySelectorAll("input[name=zone]:checked")].map(b => +b.value);
+    sheet.querySelector("#fitBox").innerHTML = fitHtml(sheet.querySelector("#crop").value, sheet.querySelector("#variety").value, a.id, z, (sheet.querySelector("input[name=mode]:checked")?.value || "direct") === "direct"); };
+  sheet.querySelector("#pform").addEventListener("input", fit); sheet.querySelector("#pform").addEventListener("change", fit); fit();
   // switching between planned and in the ground relabels the dates
   sheet.querySelectorAll("input[name=status],input[name=mode]").forEach(r => r.addEventListener("change", () => {
     const isPlan = sheet.querySelector("input[name=status]:checked").value === "planned";
